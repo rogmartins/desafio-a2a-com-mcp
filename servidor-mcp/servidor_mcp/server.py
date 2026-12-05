@@ -6,11 +6,17 @@ from starlette.applications import Starlette
 from . import SERVER_NAME, SERVER_VERSION, config
 from .estado import Estado
 from .request_log import RequestLogMiddleware
+from .request_state import criar_seguranca
 from .tools import register_all
 
 
-def build_mcp(estado: Estado | None = None) -> MCPServer:
-    mcp = MCPServer(SERVER_NAME, version=SERVER_VERSION)
+def build_mcp(estado: Estado | None = None, seguranca=None) -> MCPServer:
+    # Falha cedo (ConfigError) se REQUEST_STATE_SECRET nao estiver definida.
+    mcp = MCPServer(
+        SERVER_NAME,
+        version=SERVER_VERSION,
+        request_state_security=seguranca or criar_seguranca(),
+    )
     register_all(mcp, estado or Estado.carregar())
     return mcp
 

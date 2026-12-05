@@ -89,23 +89,22 @@ def test_ids_sequenciais_em_salas_diferentes(chamar):
     assert [x["structuredContent"]["reserva"] for x in (a, b, c)] == ["res-0003", "res-0004", "res-0005"]
 
 
-def test_conflito_devolve_erro_temporario_e_nao_cria_reserva(chamar):
+def test_conflito_nao_cria_reserva(chamar):
     r = reservar(chamar, sala="sala-garagem", inicio=h("14:00"), fim=h("15:00"), responsavel="Biff")
-    assert r["isError"] is True
-    assert "Conflito de horario" in texto(r)
+    assert r["resultType"] == "input_required"
     c = chamar("consultar_disponibilidade", sala="sala-garagem", inicio=h("14:00"), fim=h("15:00"))
     assert [x["id"] for x in c["structuredContent"]["conflitos"]] == ["res-0001"]
 
 
 def test_conflito_nao_consome_id(chamar):
-    reservar(chamar, sala="sala-garagem", inicio=h("14:00"), fim=h("15:00"))  # conflito
+    reservar(chamar, sala="sala-garagem", inicio=h("14:00"), fim=h("15:00"))  # input_required
     ok = reservar(chamar)
     assert ok["structuredContent"]["reserva"] == "res-0003"
 
 
 def test_segunda_reserva_no_mesmo_horario_conflita(chamar):
     assert reservar(chamar)["isError"] is False
-    assert reservar(chamar, responsavel="Marty")["isError"] is True
+    assert reservar(chamar, responsavel="Marty")["resultType"] == "input_required"
 
 
 # --- mesmas validacoes e mensagens da consultar_disponibilidade -------------------

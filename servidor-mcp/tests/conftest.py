@@ -1,3 +1,8 @@
+import os
+
+# Antes de qualquer build_app(): o servidor se recusa a subir sem a chave.
+os.environ.setdefault("REQUEST_STATE_SECRET", "segredo-de-teste-" + "x" * 32)
+
 import pytest
 from starlette.testclient import TestClient
 
@@ -6,7 +11,7 @@ from servidor_mcp.server import build_app
 PROTOCOLO = "2026-07-28"
 KEY_VERSION = "io.modelcontextprotocol/protocolVersion"
 KEY_CAPS = "io.modelcontextprotocol/clientCapabilities"
-META_OK = {KEY_VERSION: PROTOCOLO, KEY_CAPS: {}}
+META_OK = {KEY_VERSION: PROTOCOLO, KEY_CAPS: {"elicitation": {"form": {}}}}
 
 
 @pytest.fixture(scope="module")

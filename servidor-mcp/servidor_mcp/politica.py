@@ -58,3 +58,20 @@ def conflitos(estado: Estado, sala_id: str, ini: datetime, fim: datetime):
         for r in estado.reservas.da_sala(sala_id)
         if _parse(r.inicio) < fim and ini < _parse(r.fim)
     ]
+
+
+MAX_ALTERNATIVAS = 3
+
+
+def alternativas(estado: Estado, sala: SalaOut, ini: datetime, fim: datetime) -> list[str]:
+    """Ids das salas livres no intervalo com capacidade >= a da sala pedida.
+
+    Ordem: capacidade crescente, empate por id; no maximo MAX_ALTERNATIVAS.
+    """
+    candidatas = [
+        s
+        for s in estado.salas
+        if s.id != sala.id and s.capacidade >= sala.capacidade and not conflitos(estado, s.id, ini, fim)
+    ]
+    candidatas.sort(key=lambda s: (s.capacidade, s.id))
+    return [s.id for s in candidatas[:MAX_ALTERNATIVAS]]
