@@ -5,10 +5,12 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "agente"
 version = "1.0.0"
-description = "Agente da Central de Salas - cliente MCP (Etapa 5); A2A vem nas proximas etapas"
+description = "Agente da Central de Salas - cliente MCP por dentro, servidor A2A por fora"
 requires-python = ">=3.10"
 dependencies = [
     "httpx==0.29.0",
+    "starlette==1.10.0",
+    "uvicorn==0.55.0",
 ]
 
 [project.optional-dependencies]

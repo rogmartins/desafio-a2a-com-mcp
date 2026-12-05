@@ -2,6 +2,7 @@
 
 stdout: uma unica linha JSON com o desfecho (parseavel).
 stderr: acompanhamento humano (politica, pausa, alternativas).
+Subcomandos: `reservar` (cliente MCP) e `servir` (servidor A2A).
 Codigos de saida: 0 reservado ou recusado; 1 erro de execucao da tool; 2 erro de protocolo/conexao; 3 uso/agente.
 """
 
@@ -39,11 +40,24 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--fim", required=True)
     r.add_argument("--responsavel", required=True)
     r.add_argument("--escolha", default=None, help=f"id da sala alternativa ou '{RECUSAR}' (se omitido, pergunta)")
+    sub.add_parser("servir", help=f"sobe o servidor A2A (padrao: {config.A2A_HOST}:{config.A2A_PORT})")
     return p
+
+
+def servir() -> int:
+    import uvicorn
+
+    from .a2a.server import build_app
+
+    _log(f"agente A2A em http://{config.A2A_HOST}:{config.A2A_PORT}  (card: /.well-known/agent-card.json, rpc: {config.A2A_PATH}; MCP: {config.MCP_URL})")
+    uvicorn.run(build_app(), host=config.A2A_HOST, port=config.A2A_PORT, log_level="info")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.comando == "servir":
+        return servir()
     try:
         with McpClient(url=args.url, traceparent=args.traceparent) as client:
             desfecho = executar(

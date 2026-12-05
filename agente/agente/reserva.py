@@ -80,6 +80,43 @@ def ler_pausa(resultado: dict[str, Any]) -> Pausa:
     return Pausa(chave, params.get("message", ""), list(alternativas), estado)
 
 
+@dataclass
+class Tentativa:
+    """Primeira rodada: descoberta + politica + tools/call, com a pausa (se houver) vista crua."""
+
+    politica_versao: str
+    argumentos: dict[str, Any]
+    resultado: dict[str, Any]  # `result` do tools/call (complete ou input_required)
+    pausa: Pausa | None = None
+
+
+def tentar(client: McpClient, valores: dict[str, str]) -> Tentativa:
+    """Descoberta -> leitura da politica -> primeiro `tools/call`. Nao resolve a pausa."""
+    tool = descobrir_tool(client, TOOL_RESERVA)  # sempre antes do primeiro tools/call
+    versao = ler_versao(client)
+    argumentos = montar_argumentos(tool, valores)
+    resultado = client.call_tool(TOOL_RESERVA, argumentos)
+    pausa = ler_pausa(resultado) if resultado.get("resultType") == "input_required" else None
+    return Tentativa(versao, argumentos, resultado, pausa)
+
+
+def retomar(client: McpClient, t: Tentativa, escolha: str) -> dict[str, Any]:
+    """Retry da pausa: mesmo tools/call, id novo, mesma chave, requestState sem modificar."""
+    assert t.pausa is not None
+    if escolha != RECUSAR and escolha not in t.pausa.alternativas:
+        raise AgenteError(f"escolha {escolha!r} fora das alternativas oferecidas: {t.pausa.alternativas}")
+    resposta = {"action": "decline"} if escolha == RECUSAR else {"action": "accept", "content": {"sala": escolha}}
+    final = client.call_tool(
+        TOOL_RESERVA,
+        t.argumentos,
+        inputResponses={t.pausa.chave: resposta},
+        requestState=t.pausa.request_state,
+    )
+    if final.get("resultType") == "input_required":
+        raise AgenteError("o servidor pediu input de novo depois do retry")
+    return final
+
+
 def executar(
     client: McpClient,
     valores: dict[str, str],
@@ -87,30 +124,12 @@ def executar(
     escolher: Callable[[Pausa], str] | None = None,
 ) -> Desfecho:
     """Executa a reserva. `escolha` (ou `escolher`, que a pede ao usuario) resolve a pausa."""
-    tool = descobrir_tool(client, TOOL_RESERVA)  # sempre antes do primeiro tools/call
-    versao = ler_versao(client)
-    argumentos = montar_argumentos(tool, valores)
-
-    resultado = client.call_tool(TOOL_RESERVA, argumentos)
-    if resultado.get("resultType") != "input_required":
-        return Desfecho(versao, resultado)
-
-    pausa = ler_pausa(resultado)
+    t = tentar(client, valores)
+    if t.pausa is None:
+        return Desfecho(t.politica_versao, t.resultado)
     if escolha is None:
         if escolher is None:
             raise AgenteError("o servidor pediu uma escolha e nenhuma foi informada")
-        escolha = escolher(pausa)
-    if escolha != RECUSAR and escolha not in pausa.alternativas:
-        raise AgenteError(f"escolha {escolha!r} fora das alternativas oferecidas: {pausa.alternativas}")
-
-    resposta = {"action": "decline"} if escolha == RECUSAR else {"action": "accept", "content": {"sala": escolha}}
-    # Retry: mesmo tools/call, id novo (o cliente gera), mesma chave, requestState sem modificar.
-    final = client.call_tool(
-        TOOL_RESERVA,
-        argumentos,
-        inputResponses={pausa.chave: resposta},
-        requestState=pausa.request_state,
-    )
-    if final.get("resultType") == "input_required":
-        raise AgenteError("o servidor pediu input de novo depois do retry")
-    return Desfecho(versao, final, pausa, escolha)
+        escolha = escolher(t.pausa)
+    final = retomar(client, t, escolha)
+    return Desfecho(t.politica_versao, final, t.pausa, escolha)
