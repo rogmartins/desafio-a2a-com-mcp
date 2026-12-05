@@ -11,7 +11,7 @@ from starlette.testclient import TestClient
 
 from agente import config
 from agente.a2a import tasks as T
-from agente.a2a.executor import MSG_PAUSA_NAO_IMPLEMENTADA, Desfecho, executar_pedido
+from agente.a2a.executor import Desfecho
 from agente.a2a.pedido import PedidoInvalido, parse_pedido
 from agente.a2a.server import A2AApp, build_app
 
@@ -258,30 +258,10 @@ def test_demais_erros_de_execucao_da_tool_falham_a_task(ponta_a_ponta, ini, fim,
     assert task["status"]["state"] == "TASK_STATE_FAILED" and mensagem in status_texto(task)
 
 
-def test_conflito_falha_com_mensagem_temporaria(ponta_a_ponta):
-    # ATENCAO: comportamento TEMPORARIO da Etapa 6. Na Etapa 7 o conflito passa a pausar a
-    # Task em TASK_STATE_INPUT_REQUIRED (ponte com o input_required do MCP); este teste muda.
-    c = ponta_a_ponta
-    task = send(c, texto_pedido(sala="sala-garagem", ini=h("14:00"), fim=h("15:00"), resp="Marty"))["result"]["task"]
-    assert task["status"]["state"] == "TASK_STATE_FAILED"
-    assert status_texto(task) == MSG_PAUSA_NAO_IMPLEMENTADA == "Pausa/MRTR ainda nao implementada nesta etapa"
-    assert task["artifacts"] == []
-    got = get(c, task["id"])["result"]["task"]
-    assert got["status"]["state"] == "TASK_STATE_FAILED" and status_texto(got) == MSG_PAUSA_NAO_IMPLEMENTADA
-
-
-def test_conflito_nao_cria_reserva(ponta_a_ponta):
-    c = ponta_a_ponta
-    send(c, texto_pedido(sala="sala-garagem", ini=h("14:00"), fim=h("15:00")))
-    # a sala alternativa continua livre: nada foi reservado pelo agente
-    livre = send(c, texto_pedido(sala="sala-fusca", ini=h("14:00"), fim=h("15:00")))["result"]["task"]
-    assert livre["status"]["state"] == "TASK_STATE_COMPLETED"
-
-
-@pytest.mark.parametrize("sala,ini,fim", [("sala-aquario", h("09:00"), h("10:00")), ("sala-delorean", h("09:00"), h("10:00")), ("sala-garagem", h("14:00"), h("15:00"))])
+@pytest.mark.parametrize("sala,ini,fim", [("sala-aquario", h("09:00"), h("10:00")), ("sala-delorean", h("09:00"), h("10:00"))])
 def test_send_message_em_task_terminal_e_recusado(ponta_a_ponta, sala, ini, fim):
     c = ponta_a_ponta
-    task = send(c, texto_pedido(sala, ini, fim))["result"]["task"]  # COMPLETED, FAILED e FAILED
+    task = send(c, texto_pedido(sala, ini, fim))["result"]["task"]  # COMPLETED e FAILED
     r = send(c, "escolha=sala-mirante", task_id=task["id"])
     assert r["error"]["code"] == -32004 and "terminal" in r["error"]["message"]
     assert "result" not in r

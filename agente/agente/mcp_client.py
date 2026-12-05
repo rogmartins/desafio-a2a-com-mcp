@@ -7,6 +7,8 @@ sozinho.
 """
 
 import itertools
+import re
+import secrets
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -17,6 +19,19 @@ from . import config
 CLIENT_CAPABILITIES = {"elicitation": {"form": {}}}
 KEY_VERSION = "io.modelcontextprotocol/protocolVersion"
 KEY_CAPS = "io.modelcontextprotocol/clientCapabilities"
+
+
+# Contador de ids de JSON-RPC unico no processo: um retry nunca repete o id de um request
+# anterior, nem de outro cliente/Task.
+_IDS = itertools.count(1)
+
+_TRACEPARENT = re.compile(r"^00-(?P<trace>[0-9a-f]{32})-(?P<span>[0-9a-f]{16})-(?P<flags>[0-9a-f]{2})$")
+
+
+def trace_id(traceparent: str | None) -> str | None:
+    """trace-id de um traceparent W3C valido (None se ausente ou malformado)."""
+    m = _TRACEPARENT.match(traceparent or "")
+    return m.group("trace") if m and m.group("trace") != "0" * 32 else None
 
 
 class McpError(Exception):
@@ -41,11 +56,12 @@ class RequestEnviado:
 class McpClient:
     url: str = config.MCP_URL
     traceparent: str | None = None
+    # True: cada request leva o MESMO trace-id e um span-id novo (um span por chamada).
+    renovar_span: bool = False
     timeout: float = 30.0
     historico: list[RequestEnviado] = field(default_factory=list)
 
     def __post_init__(self) -> None:
-        self._ids = itertools.count(1)  # id de JSON-RPC novo a cada request
         self._http = httpx.Client(timeout=self.timeout)
 
     def close(self) -> None:
@@ -62,12 +78,18 @@ class McpClient:
     def _meta(self) -> dict[str, Any]:
         meta: dict[str, Any] = {KEY_VERSION: config.PROTOCOL_VERSION, KEY_CAPS: CLIENT_CAPABILITIES}
         if self.traceparent:
-            meta["traceparent"] = self.traceparent
+            m = _TRACEPARENT.match(self.traceparent)
+            if self.renovar_span:
+                # Modo ponte A2A: so propaga o que for um traceparent W3C valido.
+                if m and trace_id(self.traceparent):
+                    meta["traceparent"] = f"00-{m.group('trace')}-{secrets.token_hex(8)}-{m.group('flags')}"
+            else:
+                meta["traceparent"] = self.traceparent
         return meta
 
     def request(self, method: str, params: dict[str, Any] | None = None, name: str | None = None) -> dict[str, Any]:
         """Envia um request e devolve o `result`. Levanta McpError no `error` do JSON-RPC."""
-        req_id = next(self._ids)
+        req_id = next(_IDS)
         headers = {
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",

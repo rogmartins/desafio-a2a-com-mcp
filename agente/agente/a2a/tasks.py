@@ -40,6 +40,7 @@ class Task:
     history: list[dict[str, Any]] = field(default_factory=list)
     artifacts: list[dict[str, Any]] = field(default_factory=list)
     transicoes: list[str] = field(default_factory=lambda: [SUBMITTED])  # trilha, para inspecao
+    traceparent: str | None = None  # do cliente A2A; nunca vai para o JSON da Task
 
     @property
     def terminal(self) -> bool:
@@ -64,6 +65,14 @@ class Task:
             self.mensagem_status = self.mensagem_agente(texto)
             self.history.append(self.mensagem_status)
 
+    def repetir_pausa(self, mensagem_usuario: dict[str, Any], texto: str) -> None:
+        """Escolha invalida: a Task segue em INPUT_REQUIRED e a mesma linha de alternativas e repetida."""
+        if self.estado != INPUT_REQUIRED:
+            raise TransicaoInvalida(f"{self.estado} nao esta pausada")
+        self.history.append(mensagem_usuario)
+        self.mensagem_status = self.mensagem_agente(texto)
+        self.history.append(self.mensagem_status)
+
     def adicionar_artifact(self, nome: str, texto: str) -> None:
         self.artifacts.append({"artifactId": novo_id("art"), "name": nome, "parts": [{"text": texto}]})
 
@@ -80,6 +89,29 @@ class Task:
         }
 
 
+class PausaStore:
+    """`task_id -> PausaMcp`: o requestState de cada Task, isolado por chave de Task.
+
+    Fica FORA do objeto Task (e portanto fora de qualquer resposta A2A).
+    """
+
+    def __init__(self) -> None:
+        self._pausas: dict[str, Any] = {}
+        self._lock = threading.Lock()
+
+    def guardar(self, task_id: str, pausa: Any) -> None:
+        with self._lock:
+            self._pausas[task_id] = pausa
+
+    def retirar(self, task_id: str) -> Any | None:
+        with self._lock:
+            return self._pausas.pop(task_id, None)
+
+    def obter(self, task_id: str) -> Any | None:
+        with self._lock:
+            return self._pausas.get(task_id)
+
+
 class TaskStore:
     """Tasks em memoria (nao sobrevivem a restart). Um lock protege criacao e leitura."""
 
@@ -87,9 +119,9 @@ class TaskStore:
         self._tasks: dict[str, Task] = {}
         self.lock = threading.RLock()
 
-    def criar(self, mensagem_usuario: dict[str, Any], context_id: str | None = None) -> Task:
+    def criar(self, mensagem_usuario: dict[str, Any], context_id: str | None = None, traceparent: str | None = None) -> Task:
         with self.lock:
-            task = Task(id=novo_id("task"), context_id=context_id or novo_id("ctx"))
+            task = Task(id=novo_id("task"), context_id=context_id or novo_id("ctx"), traceparent=traceparent)
             task.history.append(mensagem_usuario)
             self._tasks[task.id] = task
             return task

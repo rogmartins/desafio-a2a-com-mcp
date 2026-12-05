@@ -9,10 +9,11 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from .. import config
+from ..mcp_client import trace_id
 from . import tasks as T
 from .card import agent_card
-from .executor import Desfecho, executar_pedido
-from .pedido import PedidoInvalido, parse_pedido
+from .executor import Desfecho, PausaMcp, continuar_pedido, executar_pedido, linha_alternativas
+from .pedido import RECUSAR, PedidoInvalido, parse_escolha, parse_pedido
 
 # Erros JSON-RPC
 PARSE_ERROR, INVALID_REQUEST, METHOD_NOT_FOUND, INVALID_PARAMS, INTERNAL_ERROR = -32700, -32600, -32601, -32602, -32603
@@ -20,6 +21,7 @@ PARSE_ERROR, INVALID_REQUEST, METHOD_NOT_FOUND, INVALID_PARAMS, INTERNAL_ERROR =
 TASK_NOT_FOUND, UNSUPPORTED_OPERATION = -32001, -32004
 
 Executor = Callable[[Any, str | None], Desfecho]
+Continuador = Callable[[PausaMcp, str, str | None], Desfecho]
 
 
 class RpcError(Exception):
@@ -38,9 +40,17 @@ def _texto_da_mensagem(message: Any) -> str:
 
 
 class A2AApp:
-    def __init__(self, executor: Executor = executar_pedido, store: T.TaskStore | None = None) -> None:
+    def __init__(
+        self,
+        executor: Executor = executar_pedido,
+        store: T.TaskStore | None = None,
+        continuador: Continuador = continuar_pedido,
+        pausas: T.PausaStore | None = None,
+    ) -> None:
         self.executor = executor
+        self.continuador = continuador
         self.store = store or T.TaskStore()
+        self.pausas = pausas or T.PausaStore()  # task_id -> PausaMcp (requestState), por Task
         self.metodos = {"SendMessage": self.send_message, "GetTask": self.get_task}
 
     # --- metodos ------------------------------------------------------------------
@@ -49,29 +59,65 @@ class A2AApp:
         message = params.get("message")
         texto = _texto_da_mensagem(message)
         task_id = message.get("taskId")
-
         if task_id is not None:
-            task = self.store.obter(task_id) if isinstance(task_id, str) else None
-            if task is None:
-                raise RpcError(TASK_NOT_FOUND, f"Task nao encontrada: {task_id}")
-            if task.terminal:
-                raise RpcError(UNSUPPORTED_OPERATION, f"Task {task.id} ja esta em estado terminal ({task.estado})")
-            # Etapa 7: aqui entra a continuacao de uma Task em INPUT_REQUIRED.
-            raise RpcError(UNSUPPORTED_OPERATION, f"Task {task.id} nao aceita mensagens no estado {task.estado}")
+            return await self._continuar(task_id, message, texto, traceparent)
 
         try:
             pedido = parse_pedido(texto)
         except PedidoInvalido as exc:
             raise RpcError(INVALID_PARAMS, str(exc), {"texto": texto}) from None
 
+        ctx = message.get("contextId") if isinstance(message.get("contextId"), str) else None
         with self.store.lock:
-            task = self.store.criar(message, message.get("contextId") if isinstance(message.get("contextId"), str) else None)
+            task = self.store.criar(message, ctx, traceparent)
             task.transitar(T.WORKING)
         desfecho = await run_in_threadpool(self._executar, pedido, traceparent)
+        return self._aplicar(task, desfecho)
+
+    async def _continuar(self, task_id: Any, message: dict[str, Any], texto: str, traceparent: str | None) -> dict[str, Any]:
+        """Continuacao de uma Task pausada (`escolha=...`)."""
+        task = self.store.obter(task_id) if isinstance(task_id, str) else None
+        if task is None:
+            raise RpcError(TASK_NOT_FOUND, f"Task nao encontrada: {task_id}")
+        if task.terminal:
+            raise RpcError(UNSUPPORTED_OPERATION, f"Task {task.id} ja esta em estado terminal ({task.estado})")
+        if task.estado != T.INPUT_REQUIRED:
+            raise RpcError(UNSUPPORTED_OPERATION, f"Task {task.id} nao aceita mensagens no estado {task.estado}")
+        try:
+            escolha = parse_escolha(texto)
+        except PedidoInvalido as exc:
+            raise RpcError(INVALID_PARAMS, str(exc), {"texto": texto}) from None
+
         with self.store.lock:
-            if desfecho.sucesso:
+            # Reconfere sob o lock: duas continuacoes simultaneas nao passam as duas.
+            if task.estado != T.INPUT_REQUIRED:
+                raise RpcError(UNSUPPORTED_OPERATION, f"Task {task.id} nao aceita mensagens no estado {task.estado}")
+            pausa = self.pausas.obter(task.id)
+            if pausa is None:  # nao deveria acontecer: pausada sem estado guardado
+                raise RpcError(INTERNAL_ERROR, "Task pausada sem estado guardado")
+            if escolha != RECUSAR and escolha not in pausa.alternativas:
+                # Validacao pelo proprio agente, contra as alternativas que ele ja tem: sem tocar no MCP.
+                task.repetir_pausa(message, linha_alternativas(pausa.alternativas))
+                return {"task": task.to_wire()}
+            task.history.append(message)
+            task.transitar(T.WORKING)
+            self.pausas.retirar(task.id)
+            if task.traceparent is None:
+                task.traceparent = traceparent  # a Task herda o trace de quem a continua, se ainda nao tinha
+
+        desfecho = await run_in_threadpool(self._continuar_mcp, pausa, escolha, task.traceparent)
+        return self._aplicar(task, desfecho)
+
+    def _aplicar(self, task: T.Task, desfecho: Desfecho) -> dict[str, Any]:
+        with self.store.lock:
+            if desfecho.pausa is not None:
+                self.pausas.guardar(task.id, desfecho.pausa)
+                task.transitar(T.INPUT_REQUIRED, desfecho.texto)
+            elif desfecho.sucesso:
                 task.adicionar_artifact("reserva", desfecho.artifact or "{}")
                 task.transitar(T.COMPLETED, desfecho.texto)
+            elif desfecho.cancelado:
+                task.transitar(T.CANCELED, desfecho.texto)
             else:
                 task.transitar(T.FAILED, desfecho.texto)
             return {"task": task.to_wire()}
@@ -80,6 +126,12 @@ class A2AApp:
         try:
             return self.executor(pedido, traceparent)
         except Exception as exc:  # o executor nunca deve derrubar a Task em silencio
+            return Desfecho(False, f"Erro interno do agente: {type(exc).__name__}")
+
+    def _continuar_mcp(self, pausa, escolha, traceparent):
+        try:
+            return self.continuador(pausa, escolha, traceparent)
+        except Exception as exc:
             return Desfecho(False, f"Erro interno do agente: {type(exc).__name__}")
 
     async def get_task(self, params: dict[str, Any], traceparent: str | None) -> dict[str, Any]:
@@ -97,6 +149,11 @@ class A2AApp:
     async def card(self, request: Request) -> JSONResponse:
         return JSONResponse(agent_card())
 
+    @staticmethod
+    def _traceparent_valido(request: Request) -> str | None:
+        tp = request.headers.get("traceparent")
+        return tp if trace_id(tp) else None
+
     async def rpc(self, request: Request) -> JSONResponse:
         try:
             body = await request.json()
@@ -112,7 +169,7 @@ class A2AApp:
         if not isinstance(params, dict):
             return self._erro(req_id, INVALID_PARAMS, "params deve ser um objeto")
         try:
-            result = await handler(params, request.headers.get("traceparent"))
+            result = await handler(params, self._traceparent_valido(request))
         except RpcError as e:
             return self._erro(req_id, e.code, e.message, e.data)
         return JSONResponse({"jsonrpc": "2.0", "id": req_id, "result": result})
@@ -133,5 +190,10 @@ class A2AApp:
         )
 
 
-def build_app(executor: Executor = executar_pedido, store: T.TaskStore | None = None) -> Starlette:
-    return A2AApp(executor, store).build()
+def build_app(
+    executor: Executor = executar_pedido,
+    store: T.TaskStore | None = None,
+    continuador: Continuador = continuar_pedido,
+    pausas: T.PausaStore | None = None,
+) -> Starlette:
+    return A2AApp(executor, store, continuador, pausas).build()

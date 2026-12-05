@@ -33,3 +33,17 @@ def parse_pedido(texto: str) -> Pedido:
     if m is None:
         raise PedidoInvalido(f"Pedido fora do formato esperado. Use: {FORMATO}")
     return Pedido(**m.groupdict())
+
+
+# --- continuacao de uma Task pausada: `escolha=<id-da-sala>` ou `escolha=recusar` ---
+
+RECUSAR = "recusar"
+FORMATO_ESCOLHA = "escolha=<id-da-sala> (ou escolha=recusar)"
+_ESCOLHA = re.compile(r"^escolha=(?P<valor>\S+)$")
+
+
+def parse_escolha(texto: str) -> str:
+    m = _ESCOLHA.match(texto.strip()) if isinstance(texto, str) else None
+    if m is None:
+        raise PedidoInvalido(f"Resposta fora do formato esperado. Use: {FORMATO_ESCOLHA}")
+    return m.group("valor")
