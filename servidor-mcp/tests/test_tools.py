@@ -17,7 +17,7 @@ def test_tools_list_traz_listar_salas(rpc):
     r = rpc("tools/list")
     assert r.status_code == 200
     tools = {t["name"]: t for t in r.json()["result"]["tools"]}
-    assert list(tools) == ["listar_salas", "consultar_disponibilidade"]
+    assert list(tools) == ["listar_salas", "consultar_disponibilidade", "reservar_sala"]
     tool = tools["listar_salas"]
     assert tool["inputSchema"]["type"] == "object"
     assert not tool["inputSchema"].get("properties")
