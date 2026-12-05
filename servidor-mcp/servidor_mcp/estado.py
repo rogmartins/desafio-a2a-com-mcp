@@ -36,6 +36,11 @@ def _ler_json(caminho: Path):
         return json.load(f)
 
 
+def _texto_politica(dados: Path) -> str:
+    """Conteudo exato de politica-de-uso.md (bytes -> UTF-8, sem normalizar quebras de linha)."""
+    return (dados / "politica-de-uso.md").read_bytes().decode("utf-8")
+
+
 def _versao_politica(dados: Path) -> str:
     """Versao declarada na primeira linha de politica-de-uso.md (`versao: AAAA-MM-DD`)."""
     with open(dados / "politica-de-uso.md", encoding="utf-8") as f:
@@ -78,6 +83,7 @@ class Estado:
     salas: list[SalaOut]
     reservas: ReservaRepo = field(default_factory=ReservaRepo)
     politica_versao: str = ""
+    politica_texto: str = ""
 
     def sala(self, sala_id: str) -> SalaOut | None:
         return next((s for s in self.salas if s.id == sala_id), None)
@@ -87,4 +93,9 @@ class Estado:
         dados = dados_dir or config.DADOS_DIR
         salas = [SalaOut(**s) for s in _ler_json(dados / "salas.json")]
         reservas = [Reserva(**r) for r in _ler_json(dados / "reservas.json")]
-        return cls(salas=salas, reservas=ReservaRepo(reservas), politica_versao=_versao_politica(dados))
+        return cls(
+            salas=salas,
+            reservas=ReservaRepo(reservas),
+            politica_versao=_versao_politica(dados),
+            politica_texto=_texto_politica(dados),
+        )

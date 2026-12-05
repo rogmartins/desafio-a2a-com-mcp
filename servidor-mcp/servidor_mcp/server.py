@@ -7,6 +7,7 @@ from . import SERVER_NAME, SERVER_VERSION, config
 from .estado import Estado
 from .request_log import RequestLogMiddleware
 from .request_state import criar_seguranca
+from .resources import register_all as register_resources
 from .tools import register_all
 
 
@@ -17,7 +18,9 @@ def build_mcp(estado: Estado | None = None, seguranca=None) -> MCPServer:
         version=SERVER_VERSION,
         request_state_security=seguranca or criar_seguranca(),
     )
-    register_all(mcp, estado or Estado.carregar())
+    estado = estado or Estado.carregar()
+    register_all(mcp, estado)
+    register_resources(mcp, estado)
     return mcp
 
 
