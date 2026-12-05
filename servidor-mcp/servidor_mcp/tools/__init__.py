@@ -1,9 +1,11 @@
-"""Tools do servidor MCP. Cada modulo expoe `register(mcp)`."""
+"""Tools do servidor MCP. Cada modulo expoe `register(mcp, estado)`."""
 
 from mcp.server.mcpserver import MCPServer
 
-from . import salas
+from ..estado import Estado
+from . import disponibilidade, salas
 
 
-def register_all(mcp: MCPServer) -> None:
-    salas.register(mcp)
+def register_all(mcp: MCPServer, estado: Estado) -> None:
+    salas.register(mcp, estado)
+    disponibilidade.register(mcp, estado)
