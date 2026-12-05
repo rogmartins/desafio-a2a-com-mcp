@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "servidor-mcp"
+version = "1.0.0"
+description = "Servidor MCP da Central de Salas (Hill Valley Tech) - Streamable HTTP, revisao 2026-07-28"
+requires-python = ">=3.10"
+dependencies = [
+    "mcp==2.3.0",
+    "uvicorn==0.55.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest==9.2.0",
+    "httpx==0.29.0",
+]
+
+[project.scripts]
+servidor-mcp = "servidor_mcp.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["servidor_mcp*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
