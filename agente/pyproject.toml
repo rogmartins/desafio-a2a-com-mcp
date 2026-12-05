@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agente"
+version = "1.0.0"
+description = "Agente da Central de Salas - cliente MCP (Etapa 5); A2A vem nas proximas etapas"
+requires-python = ">=3.10"
+dependencies = [
+    "httpx==0.29.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest==9.2.0",
+]
+
+[project.scripts]
+agente = "agente.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["agente*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

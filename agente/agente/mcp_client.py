@@ -1,0 +1,107 @@
+"""Cliente MCP proprio sobre HTTP (revisao 2026-07-28, stateless).
+
+Cada request leva os headers obrigatorios e o `_meta` com protocolVersion e
+clientCapabilities. Nao usa o SDK `mcp`: o `input_required` chega cru ao codigo
+do agente, que decide o que fazer — nenhum callback de elicitation responde
+sozinho.
+"""
+
+import itertools
+from dataclasses import dataclass, field
+from typing import Any
+
+import httpx
+
+from . import config
+
+CLIENT_CAPABILITIES = {"elicitation": {"form": {}}}
+KEY_VERSION = "io.modelcontextprotocol/protocolVersion"
+KEY_CAPS = "io.modelcontextprotocol/clientCapabilities"
+
+
+class McpError(Exception):
+    """Erro de protocolo (JSON-RPC `error`) ou resposta que nao e JSON-RPC valido."""
+
+    def __init__(self, code: int | None, message: str, data: Any = None, http_status: int | None = None):
+        super().__init__(f"[{code}] {message}" if code is not None else message)
+        self.code, self.message, self.data, self.http_status = code, message, data, http_status
+
+
+@dataclass
+class RequestEnviado:
+    """Registro do que foi enviado, para inspecao (testes e depuracao)."""
+
+    id: int
+    method: str
+    headers: dict[str, str]
+    body: dict[str, Any]
+
+
+@dataclass
+class McpClient:
+    url: str = config.MCP_URL
+    traceparent: str | None = None
+    timeout: float = 30.0
+    historico: list[RequestEnviado] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        self._ids = itertools.count(1)  # id de JSON-RPC novo a cada request
+        self._http = httpx.Client(timeout=self.timeout)
+
+    def close(self) -> None:
+        self._http.close()
+
+    def __enter__(self) -> "McpClient":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+    # --- nucleo -----------------------------------------------------------------
+
+    def _meta(self) -> dict[str, Any]:
+        meta: dict[str, Any] = {KEY_VERSION: config.PROTOCOL_VERSION, KEY_CAPS: CLIENT_CAPABILITIES}
+        if self.traceparent:
+            meta["traceparent"] = self.traceparent
+        return meta
+
+    def request(self, method: str, params: dict[str, Any] | None = None, name: str | None = None) -> dict[str, Any]:
+        """Envia um request e devolve o `result`. Levanta McpError no `error` do JSON-RPC."""
+        req_id = next(self._ids)
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+            "MCP-Protocol-Version": config.PROTOCOL_VERSION,
+            "Mcp-Method": method,
+        }
+        if name is not None:  # tools/call -> nome da tool; resources/read -> URI
+            headers["Mcp-Name"] = name
+        body = {"jsonrpc": "2.0", "id": req_id, "method": method, "params": {**(params or {}), "_meta": self._meta()}}
+        self.historico.append(RequestEnviado(req_id, method, headers, body))
+
+        try:
+            resp = self._http.post(self.url, json=body, headers=headers)
+        except httpx.HTTPError as exc:
+            raise McpError(None, f"falha ao falar com {self.url}: {exc}") from exc
+        try:
+            payload = resp.json()
+        except ValueError:
+            raise McpError(None, f"resposta nao-JSON (HTTP {resp.status_code})", http_status=resp.status_code) from None
+        if "error" in payload:
+            e = payload["error"]
+            raise McpError(e.get("code"), e.get("message", ""), e.get("data"), resp.status_code)
+        if "result" not in payload:
+            raise McpError(None, "resposta sem result nem error", http_status=resp.status_code)
+        return payload["result"]
+
+    # --- operacoes MCP ----------------------------------------------------------
+
+    def list_tools(self) -> list[dict[str, Any]]:
+        return self.request("tools/list")["tools"]
+
+    def read_resource(self, uri: str) -> list[dict[str, Any]]:
+        return self.request("resources/read", {"uri": uri}, name=uri)["contents"]
+
+    def call_tool(self, name: str, arguments: dict[str, Any], **extra: Any) -> dict[str, Any]:
+        """`extra` carrega `inputResponses` e `requestState` no retry."""
+        return self.request("tools/call", {"name": name, "arguments": arguments, **extra}, name=name)
